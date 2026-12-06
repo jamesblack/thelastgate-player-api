@@ -17,6 +17,7 @@ docker compose up -d
 dotnet build SeenItemsService.sln
 dotnet test
 sh tools/check-code-cleanup.sh
+docker build -t seenitems-api .   # the image Dokploy builds; needs the submodule checked out
 ```
 
 The tests start their own Postgres through Testcontainers, so Docker must be running.

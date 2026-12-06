@@ -1,0 +1,14 @@
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: seenitems
+      POSTGRES_USER: seenitems
+      POSTGRES_PASSWORD: seenitems
+    ports:
+      - "5432:5432"
+    volumes:
+      - seenitems-data:/var/lib/postgresql/data
+
+volumes:
+  seenitems-data:

@@ -1,0 +1,18 @@
+**/bin/
+**/obj/
+.git
+.vs/
+.idea/
+.superpowers/
+.remember/
+docs/
+tests/
+test.md
+
+# Only Core and its build settings come from the client repo; its art and data stay out of the build.
+external/thelastgate-godot/*
+!external/thelastgate-godot/Directory.Build.props
+!external/thelastgate-godot/.editorconfig
+!external/thelastgate-godot/src/
+external/thelastgate-godot/src/*
+!external/thelastgate-godot/src/TheLastGate.Core/
