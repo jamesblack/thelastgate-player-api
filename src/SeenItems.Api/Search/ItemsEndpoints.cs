@@ -9,8 +9,30 @@ public static partial class ItemsEndpoints
 {
     public static void MapItems(this IEndpointRouteBuilder app)
     {
+        app.MapGet("/v1/servers/{serverId}/items", SearchAsync);
         app.MapGet("/v1/servers/{serverId}/items/{key}", ByKeyAsync);
         app.MapGet("/v1/servers/{serverId}/items/by-name/{name}", ByNameAsync);
+    }
+
+    private static async Task<IResult> SearchAsync(
+        string serverId,
+        HttpRequest request,
+        ServerList servers,
+        CatalogueReader reader)
+    {
+        if (!servers.Contains(serverId))
+        {
+            return Results.NotFound();
+        }
+
+        if (!SearchRequest.TryParse(request.Query, out var search, out var error))
+        {
+            return Results.Json(new { error }, SeenJson.Options, statusCode: StatusCodes.Status400BadRequest);
+        }
+
+        var (names, total) = await reader.SearchAsync(serverId, search);
+        var rows = await reader.RowsAsync(serverId, names);
+        return Results.Json(new SearchResult(rows, search.Page, search.PageSize, total), SeenJson.Options);
     }
 
     private static async Task<IResult> ByKeyAsync(
@@ -45,4 +67,6 @@ public static partial class ItemsEndpoints
 
     [GeneratedRegex("^[0-9a-f]{64}$")]
     private static partial Regex KeyPattern();
+
+    private sealed record SearchResult(IReadOnlyList<ItemRowDto> Rows, int Page, int PageSize, long Total);
 }

@@ -2,6 +2,7 @@ using System.Text.Json;
 using Dapper;
 using Npgsql;
 using SeenItems.Api.Json;
+using SeenItems.Api.Search;
 using TheLastGate.Items.Seen;
 
 namespace SeenItems.Api.Catalogue;
@@ -45,7 +46,85 @@ public sealed class CatalogueReader(NpgsqlDataSource db)
     private const string BlessingsOf =
         "SELECT name, god FROM name_blessings WHERE server = @Server AND name = ANY(@Names)";
 
+    // Mirrors ItemQuery.Run: each name's head is its latest version with stats, and filters and sorting see only the
+    // head. A stat's value is the passive of its first line with that name.
+    private const string Matching =
+        """
+        WITH heads AS (
+          SELECT DISTINCT ON (name) key, name, can_be, first_seen, last_seen, base_name, prefix_order, suffix_order
+          FROM items
+          WHERE server = @Server
+          ORDER BY name, stats_known DESC, last_seen DESC, key
+        ),
+        matched AS (
+          SELECT heads.*, (
+              SELECT s.passive FROM item_stats s
+              WHERE s.server = @Server AND s.key = heads.key AND s.name = @SortStat
+              ORDER BY s.position LIMIT 1) AS sort_value
+          FROM heads
+          WHERE (@Text = '' OR strpos(upper(name), upper(@Text)) > 0)
+            AND (NOT @Enchantable OR can_be @> '["CanEnchant"]')
+            AND (NOT @Soulstoneable OR can_be @> '["CanSoulstone"]')
+            AND NOT EXISTS (
+              SELECT 1
+              FROM unnest(@StatNames, @StatLeasts, @StatMosts) AS f(stat, least_value, most_value)
+              WHERE NOT EXISTS (
+                SELECT 1
+                FROM (
+                  SELECT s.passive FROM item_stats s
+                  WHERE s.server = @Server AND s.key = heads.key AND s.name = f.stat
+                  ORDER BY s.position LIMIT 1) AS v
+                WHERE (f.least_value IS NULL OR v.passive >= f.least_value)
+                  AND (f.most_value IS NULL OR v.passive <= f.most_value)))
+        )
+        SELECT (SELECT count(*) FROM matched) AS total,
+          ARRAY(SELECT name FROM matched ORDER BY
+        """;
+
+    private const string Paged = ", name COLLATE \"C\" LIMIT @Limit OFFSET @Offset) AS names";
+
+    // ItemQuery's CompareNames: base ignoring case, then suffix order, then prefix order.
+    private const string NameAscending = "upper(base_name) COLLATE \"C\", suffix_order, prefix_order";
+
+    private const string NameDescending =
+        "upper(base_name) COLLATE \"C\" DESC, suffix_order DESC, prefix_order DESC";
+
     static CatalogueReader() => DefaultTypeMap.MatchNamesWithUnderscores = true;
+
+    /// <summary>One page of the names matching the search, in ItemQuery's order, and how many names match.</summary>
+    public async Task<(IReadOnlyList<string> Names, long Total)> SearchAsync(string server, SearchRequest search)
+    {
+        var filter = search.Filter;
+        var bySort = search.SortBy switch
+        {
+            ItemQuery.ByName => search.Descending ? NameDescending : NameAscending,
+            ItemQuery.ByLastSeen => search.Descending ? "last_seen DESC" : "last_seen",
+            ItemQuery.ByFirstSeen => search.Descending ? "first_seen DESC" : "first_seen",
+            // Items without the stat go last either way, and equal values fall back on the name, never flipped.
+            _ => search.Descending
+                ? "sort_value IS NULL, sort_value DESC, " + NameAscending
+                : "sort_value IS NULL, sort_value, " + NameAscending,
+        };
+        var isStatSort = search.SortBy is not (ItemQuery.ByName or ItemQuery.ByLastSeen or ItemQuery.ByFirstSeen);
+
+        await using var connection = await db.OpenConnectionAsync();
+        var page = await connection.QuerySingleAsync<SearchPage>(
+            Matching + " " + bySort + Paged,
+            new
+            {
+                Server = server,
+                Text = filter.Text.Trim(),
+                filter.Enchantable,
+                filter.Soulstoneable,
+                StatNames = filter.Stats.Select(stat => stat.Stat).ToArray(),
+                StatLeasts = filter.Stats.Select(stat => stat.Least).ToArray(),
+                StatMosts = filter.Stats.Select(stat => stat.Most).ToArray(),
+                SortStat = isStatSort ? search.SortBy : null,
+                Limit = search.PageSize,
+                Offset = (long)(search.Page - 1) * search.PageSize,
+            });
+        return (page.Names, page.Total);
+    }
 
     public async Task<SeenItem?> ByKeyAsync(string server, string key)
     {
@@ -166,6 +245,12 @@ public sealed class CatalogueReader(NpgsqlDataSource db)
         public int Active { get; init; }
         public int? Required { get; init; }
         public string RankName { get; init; } = "";
+    }
+
+    private sealed class SearchPage
+    {
+        public long Total { get; init; }
+        public string[] Names { get; init; } = [];
     }
 
     private sealed class BlessingRecord
