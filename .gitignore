@@ -1,0 +1,16 @@
+# .NET build output
+bin/
+obj/
+*.user
+.vs/
+.idea/
+
+# Local settings and credentials
+.claude/settings.local.json
+appsettings.Development.json
+
+# Local-only plans, guides and tool state
+docs/superpowers/
+.superpowers/
+.remember/
+test.md
