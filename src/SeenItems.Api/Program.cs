@@ -1,6 +1,69 @@
+using System.Net;
+using System.Threading.RateLimiting;
+using Npgsql;
+using SeenItems.Api.Catalogue;
+using SeenItems.Api.Servers;
+using SeenItems.Api.Upload;
+
+const int maxSprite = 133072;
 var builder = WebApplication.CreateBuilder(args);
+
+builder.WebHost.ConfigureKestrel(kestrel => kestrel.Limits.MaxRequestBodySize = UploadReader.MaxBodyBytes);
+builder.Services.AddRequestDecompression();
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddSingleton(sp =>
+    NpgsqlDataSource.Create(
+        sp.GetRequiredService<IConfiguration>().GetConnectionString("Catalogue")
+        ?? throw new InvalidOperationException("ConnectionStrings:Catalogue is not set.")));
+builder.Services.AddSingleton<CatalogueWriter>();
+builder.Services.AddSingleton(sp => new ServerList(
+    sp.GetRequiredService<IConfiguration>().GetSection("Servers").Get<string[]>() ?? ["tlg.abyss.codes_5555"]));
+builder.Services.AddSingleton(sp => new RecordValidator(
+    new ValidationLimits(SpriteMax(sp.GetRequiredService<IConfiguration>())),
+    sp.GetRequiredService<TimeProvider>()));
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.AddPolicy(
+        UploadEndpoint.RateLimitPolicy,
+        context =>
+        {
+            var config = context.RequestServices.GetRequiredService<IConfiguration>().GetSection("RateLimit");
+            return RateLimitPartition.GetFixedWindowLimiter(
+                context.Connection.RemoteIpAddress ?? IPAddress.None,
+                _ => new FixedWindowRateLimiterOptions
+                {
+                    PermitLimit = config.GetValue("PermitLimit", 30),
+                    Window = TimeSpan.FromSeconds(config.GetValue("WindowSeconds", 600)),
+                    QueueLimit = 0,
+                });
+        });
+});
+
 var app = builder.Build();
 
-app.MapGet("/", () => "Hello World!");
+SpriteMax(app.Configuration);
+Migrator.Run(
+    app.Configuration.GetConnectionString("Catalogue")
+    ?? throw new InvalidOperationException("ConnectionStrings:Catalogue is not set."));
+
+app.Use(async (context, next) =>
+{
+    context.Response.Headers.XContentTypeOptions = "nosniff";
+    await next();
+});
+app.UseRateLimiter();
+app.UseRequestDecompression();
+app.MapUpload();
 
 app.Run();
+
+static int SpriteMax(IConfiguration config)
+{
+    var value = config.GetValue("Limits:SpriteMaxExclusive", maxSprite);
+    return value is > 0 and <= maxSprite
+        ? value
+        : throw new InvalidOperationException($"Limits:SpriteMaxExclusive must be in 1..{maxSprite}.");
+}
+
+public partial class Program;
