@@ -24,7 +24,7 @@ CREATE TABLE item_stats (
   server     TEXT NOT NULL,
   key        CHAR(64) NOT NULL CHECK (key ~ '^[0-9a-f]{64}$'),
   position   SMALLINT NOT NULL,
-  name       TEXT NOT NULL CHECK (char_length(name) BETWEEN 1 AND 39),
+  name       TEXT NOT NULL CHECK (char_length(name) BETWEEN 1 AND 500),
   kind       TEXT NOT NULL CHECK (kind IN ('Plain', 'Percent', 'Soulstone', 'Regen', 'Duration', 'Single', 'Rank')),
   passive    INTEGER NOT NULL,
   active     INTEGER NOT NULL,
