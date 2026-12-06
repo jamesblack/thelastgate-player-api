@@ -115,6 +115,26 @@ public sealed class UploadEndpointTests(PostgresFixture postgres) : IAsyncLifeti
     }
 
     [Theory]
+    [InlineData("name", true)]
+    [InlineData("key", false)]
+    public async Task Lone_surrogate_rejects_only_that_record(string field, bool keyEchoed)
+    {
+        var broken = ToNode(Samples.PickAxe());
+        broken[field] = "LONE-SURROGATE";
+        var json = Envelope(ToNode(Samples.Ramsay()), broken).Replace("LONE-SURROGATE", "\\uD800");
+
+        var response = await CreateClient().PostAsync(Url, Json(json));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<JsonNode>();
+        Assert.Equal(1, (int)body!["accepted"]!);
+        var rejection = Assert.Single(body["rejected"]!.AsArray());
+        Assert.Equal(keyEchoed ? Samples.PickAxe().Key : null, (string?)rejection!["key"]);
+        Assert.Equal("malformed", (string)rejection["reason"]!);
+        Assert.Equal(1, await StoredCountAsync());
+    }
+
+    [Theory]
     [InlineData("""{"version":2,"data":{"items":[]}}""")]
     [InlineData("""{"version":1,"data":{}}""")]
     [InlineData("""{"version":1}""")]

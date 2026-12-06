@@ -73,19 +73,20 @@ public static class UploadReader
             return new UploadedRecord(null, null, MalformedReason);
         }
 
-        var key = element.TryGetProperty("key", out var keyElement) && keyElement.ValueKind == JsonValueKind.String
-            ? keyElement.GetString()
-            : null;
-
+        string? key = null;
         try
         {
+            key = element.TryGetProperty("key", out var keyElement) && keyElement.ValueKind == JsonValueKind.String
+                ? keyElement.GetString()
+                : null;
             var item = element.Deserialize<SeenItem>(SeenJson.Options);
             return item is null
                 ? new UploadedRecord(null, key, MalformedReason)
                 : new UploadedRecord(item, key, null);
         }
-        catch (JsonException)
+        catch (Exception e) when (e is JsonException or InvalidOperationException)
         {
+            // A string that isn't valid UTF-16, such as a lone surrogate, throws InvalidOperationException.
             return new UploadedRecord(null, key, MalformedReason);
         }
     }
