@@ -28,7 +28,7 @@ Standard ASP.NET Core configuration. In production, set keys through environment
 
 ## API
 
-All responses are `application/json` with `X-Content-Type-Options: nosniff`. A server error is `500 {"error":"internal error"}`. `{serverId}` must be in `Servers`, otherwise the answer is 404.
+Every response has `X-Content-Type-Options: nosniff`. Responses with a body are `application/json`. `404` (including an unknown `{serverId}`, which must be in `Servers`) and `429` have an empty body. A server error is `500 {"error":"internal error"}`.
 
 ### `GET /health`
 
@@ -45,17 +45,25 @@ Uploads records. The body is JSON, optionally gzip-compressed with `Content-Enco
   "sprite": null, "prefix": "", "baseName": "The Ramsay", "suffix": "" } ] } }
 ```
 
-Each record is validated on its own and the valid ones are merged in one transaction. Re-sending an upload changes nothing. Limits: `version` is 1, at most 20,000 records, `name` 1 to 39 characters, other strings at most 500, `stats`, `effects` and `otherLines` at most 64 entries each, times no more than 5 minutes in the future and not before 2000-01-01, `sprite` in range, no control, format, private-use, surrogate or unassigned characters in any string, and `key` must match the record.
+Each record is validated on its own and the valid ones are merged in one transaction. Re-sending an upload changes nothing. At most 20,000 records, and `version` must be 1. A record is rejected unless all of these hold:
+
+- No field is null. `key` is the record's key, as Core's `SeenItemKey.For` computes it.
+- Strings: `name` is 1 to 39 characters, every other string at most 500. No control, format, private-use, surrogate or unassigned characters in any string.
+- Lists: `stats`, `effects` and `otherLines` have at most 64 entries, `canBe` at most 6, `blessings` at most 5.
+- Fixed values: a stat `kind` is one of `Plain`, `Percent`, `Soulstone`, `Regen`, `Duration`, `Single`, `Rank`. `canBe` values are from `CanWhetstone`, `CanSoulstone`, `CannotSoulstone`, `CanEnchant`, `CannotEnchant`, `CanOsiris`, in that order with no duplicates. `blessings` values are from `Gorn`, `Kwai`, `Osiris`, `Purple One`, `Skua`, in that order with no duplicates.
+- Shape: with `statsKnown` true there is at least one stat. With `statsKnown` false (a placeholder) `description` is empty, `stats`, `effects`, `otherLines` and `canBe` are empty, and there is at least one blessing.
+- Times: `firstSeen` is not after `lastSeen`, neither is more than 5 minutes in the future or before 2000-01-01.
+- `sprite` is null or in `[0, SpriteMaxExclusive)`.
 
 ```json
 { "accepted": 1, "rejected": [ { "key": "bc7e3197...", "reason": "too long: description" } ], "receivedAt": "2026-12-06T18:00:00.123456+00:00" }
 ```
 
-Status codes: `200`, `400` (bad JSON, bad gzip, `version` not 1, `data.items` not an array), `404` (unknown server), `413` (body or record count over the limit), `429` (rate limit: 30 uploads per IP per 10 minutes by default).
+Status codes: `200`, `400` (bad JSON, bad gzip, `version` not 1, `data.items` not an array, all as `{"error":"..."}`), `404` (unknown server), `413` (body or record count over the limit, as `{"error":"..."}`), `429` (rate limit: 30 uploads per IP per 10 minutes by default).
 
 ### `GET /v1/servers/{serverId}/items`
 
-Searches, with the same filtering and sorting as the in-game Items page. One row per item name.
+Searches, with the same filtering and sorting as the in-game Items page. One row per item name. Filters and sorts look at each name's head version only (the latest version with stats). Stat names are case-sensitive and must be known (otherwise `400`), and bounds are integers. When sorting by a stat, items without it come last in both directions, with ties broken by name.
 
 | Parameter | Meaning |
 |---|---|
@@ -74,7 +82,7 @@ Searches, with the same filtering and sorting as the in-game Items page. One row
   "page": 1, "pageSize": 100, "total": 1 }
 ```
 
-`versions` is ordered best first (versions with stats, then latest `lastSeen`), with at most the 50 most recent. `moreVersions` is true when there are more. Every version carries the name's blessings. Status codes: `200`, `400` (`{"error": "..."}` naming the bad parameter), `404`.
+`versions` holds at most 50 versions: those with stats first, then newest. `moreVersions` is true when there are more. Every version carries the name's blessings. Status codes: `200`, `400` (`{"error": "..."}` naming the bad parameter), `404`.
 
 ### `GET /v1/servers/{serverId}/items/{key}`
 
