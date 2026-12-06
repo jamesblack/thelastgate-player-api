@@ -11,13 +11,14 @@ namespace SeenItems.Api.Catalogue;
 public sealed class CatalogueWriter(NpgsqlDataSource db)
 {
     // Serialises every upload's work on one name, so a placeholder and its plain item can't race past each other.
-    // All of an upload's locks are taken at once in hash order, so two uploads can't wait on each other even when
-    // two names share a hash.
+    // Names are locked in at most 256 hash buckets, so a large upload fits Postgres's lock table; names sharing a
+    // bucket only wait for each other. All of an upload's locks are taken at once in bucket order, so two uploads
+    // can't wait on each other.
     private const string LockNames =
         """
-        SELECT pg_advisory_xact_lock(h)
-        FROM (SELECT DISTINCT hashtextextended(@Server || chr(29) || n, 0) AS h FROM unnest(@Names) AS n) AS locks
-        ORDER BY h
+        SELECT pg_advisory_xact_lock(b)
+        FROM (SELECT DISTINCT hashtextextended(@Server || chr(29) || n, 0) & 255 AS b FROM unnest(@Names) AS n) AS locks
+        ORDER BY b
         """;
 
     private const string AddBlessing =

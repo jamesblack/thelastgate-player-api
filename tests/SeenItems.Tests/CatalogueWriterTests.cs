@@ -205,6 +205,20 @@ public sealed class CatalogueWriterTests(PostgresFixture postgres) : IDisposable
     }
 
     [Fact]
+    public async Task Upload_of_20000_names_fits_the_lock_table()
+    {
+        var items = Enumerable.Range(0, 20_000)
+            .Select(i => Samples.With(Samples.PickAxe(), $"Item {i:D5}"))
+            .ToArray();
+
+        var tables = await MergedAsync(items);
+
+        Assert.Equal(
+            items.Select(item => item.Name).Order(StringComparer.Ordinal),
+            tables.Items.Select(row => row.Name).Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
     public async Task Offsets_normalised()
     {
         // 02:00 at +02:00 is midnight UTC, half an hour before the other sighting.
