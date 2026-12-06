@@ -15,15 +15,18 @@ public sealed class SchemaTests(PostgresFixture postgres)
         Migrator.Run(postgres.ConnectionString);
     }
 
-    [Fact]
-    public async Task Stat_names_up_to_500_characters_are_accepted()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(40)]
+    [InlineData(500)]
+    public async Task Stat_names_of_0_to_500_characters_are_accepted(int length)
     {
         await postgres.ResetAsync();
         await using var connection = new NpgsqlConnection(postgres.ConnectionString);
         await connection.OpenAsync();
         var sql =
             $"INSERT INTO items VALUES ('s', '{Key}', 'Pick-Axe', true, '', '[]', '[]', '[]', now(), now(), NULL, '', 'Pick-Axe', '', 0, 0);"
-            + $"INSERT INTO item_stats VALUES ('s', '{Key}', 0, '{new string('a', 40)}', 'Plain', 0, 0, NULL, '')";
+            + $"INSERT INTO item_stats VALUES ('s', '{Key}', 0, '{new string('a', length)}', 'Plain', 0, 0, NULL, '')";
         await using var command = new NpgsqlCommand(sql, connection);
 
         Assert.Equal(2, await command.ExecuteNonQueryAsync());
