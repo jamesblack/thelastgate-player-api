@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.AspNetCore.Mvc.Testing;
 using Npgsql;
 using SeenItems.Api.Catalogue;
 using SeenItems.Api.Json;
@@ -147,6 +148,7 @@ public sealed class ReadEndpointsTests(PostgresFixture postgres) : IAsyncLifetim
     [Theory]
     [InlineData("/v1/servers/nope_1/items/by-name/Pick-Axe")]
     [InlineData($"{Base}/by-name/Nothing")]
+    [InlineData($"{Base}/by-name/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")]
     [InlineData($"{Base}/0000000000000000000000000000000000000000000000000000000000000000")]
     [InlineData($"{Base}/not-a-key")]
     [InlineData($"{Base}/BC7E31978E28BBDBE47594173F9A2FD2852B351E21D93703F40D2FDFCA5E5566")]
@@ -159,6 +161,22 @@ public sealed class ReadEndpointsTests(PostgresFixture postgres) : IAsyncLifetim
 
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
         Assert.Equal("nosniff", response.Headers.GetValues("X-Content-Type-Options").Single());
+    }
+
+    // The test server's URL decoder throws on %00 in a path, so this one runs on Kestrel, which answers 400 itself
+    // before routing. The by-name guard against NUL stays as a second line.
+    [Fact]
+    public async Task Nul_in_a_name_is_rejected_before_routing()
+    {
+        using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+            builder.UseSetting("ConnectionStrings:Catalogue", postgres.ConnectionString));
+        factory.UseKestrel(0);
+        factory.StartServer();
+        var client = factory.CreateClient();
+
+        var response = await client.GetAsync($"{Base}/by-name/Pick%00Axe");
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
 
     private async Task<HttpClient> UploadedAsync(params SeenItem[] items)

@@ -2,6 +2,7 @@ using System.Text.RegularExpressions;
 using SeenItems.Api.Catalogue;
 using SeenItems.Api.Json;
 using SeenItems.Api.Servers;
+using TheLastGate.Items.Seen;
 
 namespace SeenItems.Api.Search;
 
@@ -56,7 +57,10 @@ public static partial class ItemsEndpoints
         ServerList servers,
         CatalogueReader reader)
     {
-        if (!servers.Contains(serverId))
+        // No stored name is empty, longer than the server's 39 characters or holds a NUL, which Postgres rejects.
+        if (!servers.Contains(serverId)
+            || name.Length is 0 or > SeenItemNames.ServerNameLength
+            || name.Contains('\0'))
         {
             return Results.NotFound();
         }

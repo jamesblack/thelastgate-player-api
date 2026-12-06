@@ -58,8 +58,8 @@ public sealed class SearchParityTests(PostgresFixture postgres) : IAsyncLifetime
         Item("Silver Necklace", 37, 44, Both, (Agility, 5)),
         Item("Torch", 39, 41, None, ("Glow", 5)),
         Item("Belt of Strength", 43, 76, Enchant, (ArmorValue, 1), (Strength, 6)),
-        Item("Gloves", 47, 51, None, (ArmorValue, 2)),
-        Item("Gloves", 49, 78, Soulstone, (ArmorValue, 3), (Agility, 7)),
+        Item("Gloves", 47, 78, Soulstone, (ArmorValue, 3), (Agility, 7)),
+        Item("Gloves", 49, 51, None, (ArmorValue, 2)),
         Item("Rabbit's Cape", 53, 55, Enchant, (ArmorValue, 4), (Agility, 8)),
         Item("Lepus Null, Cape", 56, 59, Both, (ArmorValue, 6), (Agility, 8)),
         Item("Lantern", 62, 64, None, ("Glow", 8)),
@@ -237,6 +237,16 @@ public sealed class SearchParityTests(PostgresFixture postgres) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Text_of_a_hundred_characters_is_allowed()
+    {
+        var client = api.CreateClient();
+
+        var response = await client.GetAsync($"{Base}?q={new string('a', 100)}");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    [Fact]
     public async Task Sixteen_stat_filters_are_allowed()
     {
         var client = await UploadedAsync(Catalogue);
@@ -248,6 +258,8 @@ public sealed class SearchParityTests(PostgresFixture postgres) : IAsyncLifetime
 
     [Theory]
     [InlineData("sort=Zap")]
+    [InlineData(
+        "q=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")]
     [InlineData("sort=name")]
     [InlineData("stat=Strength:x")]
     [InlineData("stat=Strength::x")]
@@ -266,6 +278,8 @@ public sealed class SearchParityTests(PostgresFixture postgres) : IAsyncLifetime
     [InlineData("soulstoneable=1")]
     [InlineData("sort=Name&sort=Name")]
     [InlineData("q=a&q=b")]
+    [InlineData("q=%00")]
+    [InlineData("q=a%00b")]
     [InlineData(
         "stat=Strength&stat=Strength&stat=Strength&stat=Strength&stat=Strength&stat=Strength&stat=Strength"
         + "&stat=Strength&stat=Strength&stat=Strength&stat=Strength&stat=Strength&stat=Strength&stat=Strength"

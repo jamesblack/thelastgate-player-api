@@ -10,6 +10,7 @@ public sealed record SearchRequest(ItemFilter Filter, string SortBy, bool Descen
     public const int DefaultPageSize = 100;
     public const int MaxPageSize = 200;
     public const int MaxStatFilters = 16;
+    public const int MaxTextLength = 100;
 
     public static bool TryParse(IQueryCollection query, out SearchRequest request, out string error)
     {
@@ -32,6 +33,8 @@ public sealed record SearchRequest(ItemFilter Filter, string SortBy, bool Descen
         }
 
         var text = query["q"].ToString();
+        if (text.Length > MaxTextLength) return $"q is longer than {MaxTextLength} characters";
+        if (text.Contains('\0')) return "q contains a NUL character";
 
         if (!TryFlag(query["enchantable"], out var enchantable)) return "enchantable must be true or false";
         if (!TryFlag(query["soulstoneable"], out var soulstoneable)) return "soulstoneable must be true or false";
