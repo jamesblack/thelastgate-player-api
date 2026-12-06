@@ -1,0 +1,3 @@
+[submodule "external/thelastgate-godot"]
+	path = external/thelastgate-godot
+	url = https://github.com/jamesblack/thelastgate-godot
