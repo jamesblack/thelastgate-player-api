@@ -18,9 +18,11 @@ The service creates and migrates its tables on start. `dotnet test` starts its o
 
 Standard ASP.NET Core configuration. In production, set keys through environment variables, with `__` for `:` (for example `ConnectionStrings__Catalogue`).
 
+The connection string has no default: the service refuses to start without `ConnectionStrings__Catalogue`. `dotnet run` gets the development value for the `docker compose` database from `src/SeenItems.Api/Properties/launchSettings.json`.
+
 | Key | Default | Meaning |
 |---|---|---|
-| `ConnectionStrings:Catalogue` | `Host=localhost;Database=seenitems;Username=seenitems;Password=seenitems` | Postgres connection string. Required. |
+| `ConnectionStrings:Catalogue` | None | Postgres connection string. Required. |
 | `Servers` | `["tlg.abyss.codes_5555"]` | Allow-list of server IDs. Any other ID in a URL gets 404. |
 | `Limits:SpriteMaxExclusive` | `133072` | `sprite` must be in `[0, SpriteMaxExclusive)`. Cannot exceed the default. |
 | `RateLimit:PermitLimit` | `30` | Uploads allowed per IP in each window. |
@@ -45,10 +47,10 @@ Uploads records. The body is JSON, optionally gzip-compressed with `Content-Enco
   "sprite": null, "prefix": "", "baseName": "The Ramsay", "suffix": "" } ] } }
 ```
 
-Each record is validated on its own and the valid ones are merged in one transaction. Re-sending an upload changes nothing. At most 20,000 records, and `version` must be 1. A record is rejected unless all of these hold:
+Each record is validated on its own and the valid ones are merged in one transaction. Re-sending an upload changes nothing. At most 20,000 records, and `version` must be 1. The uploaded `prefix`, `baseName` and `suffix` are ignored: the service recomputes them from `name` with Core's rules. A record is rejected unless all of these hold:
 
-- No field is null. `key` is the record's key, as Core's `SeenItemKey.For` computes it.
-- Strings: `name` is 1 to 39 characters, every other string at most 500. No control, format, private-use, surrogate or unassigned characters in any string.
+- `key`, `name`, `description`, `stats`, `effects`, `otherLines`, `canBe` and `blessings` are not null, nor is any list entry or a stat's `name`, `kind` or `rankName`. `key` is the record's key, as Core's `SeenItemKey.For` computes it.
+- Strings: `name` is 1 to 39 characters. `description`, a stat's `name`, `kind` and `rankName`, and the entries of `effects`, `otherLines`, `canBe` and `blessings` are at most 500. None of these strings holds control, format, private-use, surrogate or unassigned characters.
 - Lists: `stats`, `effects` and `otherLines` have at most 64 entries, `canBe` at most 6, `blessings` at most 5.
 - Fixed values: a stat `kind` is one of `Plain`, `Percent`, `Soulstone`, `Regen`, `Duration`, `Single`, `Rank`. `canBe` values are from `CanWhetstone`, `CanSoulstone`, `CannotSoulstone`, `CanEnchant`, `CannotEnchant`, `CanOsiris`, in that order with no duplicates. `blessings` values are from `Gorn`, `Kwai`, `Osiris`, `Purple One`, `Skua`, in that order with no duplicates.
 - Shape: with `statsKnown` true there is at least one stat. With `statsKnown` false (a placeholder) `description` is empty, `stats`, `effects`, `otherLines` and `canBe` are empty, and there is at least one blessing.
@@ -58,6 +60,8 @@ Each record is validated on its own and the valid ones are merged in one transac
 ```json
 { "accepted": 1, "rejected": [ { "key": "bc7e3197...", "reason": "too long: description" } ], "receivedAt": "2026-12-06T18:00:00.123456+00:00" }
 ```
+
+A rejection's `key` is the record's uploaded `key` when that is 64 lowercase hex characters, and `null` otherwise. A record that doesn't fit the format's JSON types is rejected as `malformed`.
 
 Status codes: `200`, `400` (bad JSON, bad gzip, `version` not 1, `data.items` not an array, all as `{"error":"..."}`), `404` (unknown server), `413` (body or record count over the limit, as `{"error":"..."}`), `429` (rate limit: 30 uploads per IP per 10 minutes by default).
 

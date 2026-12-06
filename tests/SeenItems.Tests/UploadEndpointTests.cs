@@ -7,6 +7,7 @@ using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using SeenItems.Api.Catalogue;
@@ -237,6 +238,34 @@ public sealed class UploadEndpointTests(PostgresFixture postgres) : IAsyncLifeti
         Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
         var text = await response.Content.ReadAsStringAsync();
         Assert.Equal("""{"error":"internal error"}""", text);
+        Assert.Equal("nosniff", response.Headers.GetValues("X-Content-Type-Options").Single());
+    }
+
+    [Fact]
+    public async Task Rejected_key_is_echoed_only_when_it_looks_like_a_key()
+    {
+        var html = Samples.TestSword() with { Key = "<b>not a key</b>" };
+        var upper = Samples.TestSword() with { Key = Samples.TestSword().Key.ToUpperInvariant() };
+        var newline = Samples.TestSword() with { Key = Samples.TestSword().Key + "\n" };
+        var mismatch = Samples.TestSword() with { Name = "Other Sword" };
+
+        var response = await CreateClient().PostAsync(Url, Json(Envelope(html, upper, newline, mismatch)));
+
+        var body = await response.Content.ReadFromJsonAsync<JsonNode>();
+        Assert.Equal(
+            [null, null, null, mismatch.Key],
+            body!["rejected"]!.AsArray().Select(rejection => (string?)rejection!["key"]));
+    }
+
+    [Fact]
+    public void Startup_without_a_connection_string_names_the_setting()
+    {
+        using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+            builder.UseEnvironment("Production"));
+
+        var e = Record.Exception(() => factory.CreateClient());
+
+        Assert.Contains("ConnectionStrings__Catalogue", e?.ToString());
     }
 
     private async Task<long> StoredCountAsync(string? key = null)

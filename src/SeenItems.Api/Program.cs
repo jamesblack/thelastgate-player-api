@@ -13,9 +13,7 @@ builder.WebHost.ConfigureKestrel(kestrel => kestrel.Limits.MaxRequestBodySize = 
 builder.Services.AddRequestDecompression();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton(sp =>
-    NpgsqlDataSource.Create(
-        sp.GetRequiredService<IConfiguration>().GetConnectionString("Catalogue")
-        ?? throw new InvalidOperationException("ConnectionStrings:Catalogue is not set.")));
+    NpgsqlDataSource.Create(CatalogueConnection(sp.GetRequiredService<IConfiguration>())));
 builder.Services.AddSingleton<CatalogueWriter>();
 builder.Services.AddSingleton<CatalogueReader>();
 builder.Services.AddSingleton(sp => new ServerList(
@@ -45,14 +43,13 @@ builder.Services.AddRateLimiter(options =>
 var app = builder.Build();
 
 SpriteMax(app.Configuration);
-Migrator.Run(
-    app.Configuration.GetConnectionString("Catalogue")
-    ?? throw new InvalidOperationException("ConnectionStrings:Catalogue is not set."));
+Migrator.Run(CatalogueConnection(app.Configuration));
 
 // First in the pipeline, so it answers before the automatic Development exception page can show details.
 app.UseExceptionHandler(errors => errors.Run(async context =>
 {
     context.Response.StatusCode = StatusCodes.Status500InternalServerError;
+    context.Response.Headers.XContentTypeOptions = "nosniff"; // The handler cleared the headers.
     await context.Response.WriteAsJsonAsync(new { error = "internal error" });
 }));
 app.Use(async (context, next) =>
@@ -89,5 +86,9 @@ static int SpriteMax(IConfiguration config)
         ? value
         : throw new InvalidOperationException($"Limits:SpriteMaxExclusive must be in 1..{maxSprite}.");
 }
+
+static string CatalogueConnection(IConfiguration config) =>
+    config.GetConnectionString("Catalogue")
+    ?? throw new InvalidOperationException("ConnectionStrings__Catalogue (ConnectionStrings:Catalogue) is not set.");
 
 public partial class Program;

@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using SeenItems.Api.Catalogue;
 using SeenItems.Api.Json;
 using SeenItems.Api.Servers;
@@ -5,7 +6,7 @@ using TheLastGate.Items.Seen;
 
 namespace SeenItems.Api.Upload;
 
-public static class UploadEndpoint
+public static partial class UploadEndpoint
 {
     public const string RateLimitPolicy = "upload";
 
@@ -54,7 +55,7 @@ public static class UploadEndpoint
             }
             else
             {
-                rejected.Add(new Rejection(record.Key, reason));
+                rejected.Add(new Rejection(record.Key is { } key && KeyShape().IsMatch(key) ? key : null, reason));
             }
         }
 
@@ -65,6 +66,10 @@ public static class UploadEndpoint
 
         return Results.Json(new UploadResult(accepted.Count, rejected, time.GetUtcNow()), SeenJson.Options);
     }
+
+    // A rejected record's key is only echoed when it is shaped like one, so a response never repeats arbitrary text.
+    [GeneratedRegex(@"^[0-9a-f]{64}\z")]
+    private static partial Regex KeyShape();
 
     private sealed record Rejection(string? Key, string Reason);
 
