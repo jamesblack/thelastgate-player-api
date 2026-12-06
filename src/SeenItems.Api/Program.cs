@@ -28,6 +28,14 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
     // Loopback is trusted by default. A proxy elsewhere is listed by address, or by network when its address
     // changes, as Traefik's does on Dokploy's Docker network.
     options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+
+    // With two proxies in a row (Caddy, then Traefik), the second rewrites X-Forwarded-For, so the first
+    // passes the client in a header of its own.
+    if (builder.Configuration["Proxy:ClientHeader"] is { Length: > 0 } clientHeader)
+    {
+        options.ForwardedForHeaderName = clientHeader;
+    }
+
     foreach (var proxy in builder.Configuration.GetSection("Proxy:KnownProxies").Get<string[]>() ?? [])
     {
         options.KnownProxies.Add(IPAddress.Parse(proxy));

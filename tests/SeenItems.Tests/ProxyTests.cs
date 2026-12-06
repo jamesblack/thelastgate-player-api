@@ -65,18 +65,39 @@ public sealed class ProxyTests(PostgresFixture postgres) : IDisposable
         Assert.Equal(HttpStatusCode.OK, await Upload(client, "203.0.113.2"));
     }
 
+    [Fact]
+    public async Task A_configured_client_header_names_the_client()
+    {
+        await postgres.ResetAsync();
+        var client = ClientFrom(
+            "10.0.1.7",
+            ("Proxy:KnownNetworks:0", "10.0.0.0/8"),
+            ("Proxy:ClientHeader", "X-Client-IP"));
+
+        // Traefik has replaced X-Forwarded-For with Caddy's address; Caddy's own header carries the player.
+        Assert.Equal(HttpStatusCode.OK, await Upload(client, "172.18.0.1", ("X-Client-IP", "203.0.113.1")));
+        Assert.Equal(HttpStatusCode.OK, await Upload(client, "172.18.0.1", ("X-Client-IP", "203.0.113.2")));
+        Assert.Equal(
+            HttpStatusCode.TooManyRequests,
+            await Upload(client, "172.18.0.1", ("X-Client-IP", "203.0.113.1")));
+    }
+
     private HttpClient ClientFrom(string peer, params (string Key, string Value)[] settings) =>
         api.CreateClient(
             configure: services => services.AddSingleton<IStartupFilter>(new PeerAddress(IPAddress.Parse(peer))),
             settings: [("RateLimit:PermitLimit", "1"), .. settings]);
 
-    private static async Task<HttpStatusCode> Upload(HttpClient client, string forwardedFor)
+    private static async Task<HttpStatusCode> Upload(
+        HttpClient client,
+        string forwardedFor,
+        params (string Name, string Value)[] headers)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/servers/tlg.abyss.codes_5555/seen-items")
         {
             Content = ApiHarness.Json(ApiHarness.Envelope(Samples.PickAxe())),
         };
         request.Headers.Add("X-Forwarded-For", forwardedFor);
+        foreach (var (name, value) in headers) request.Headers.Add(name, value);
         return (await client.SendAsync(request)).StatusCode;
     }
 

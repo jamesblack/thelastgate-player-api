@@ -28,6 +28,7 @@ The connection string has no default: the service refuses to start without `Conn
 | `RateLimit:PermitLimit` | `30` | Uploads allowed per client in each window. A client is an IPv4 address or an IPv6 /64. |
 | `RateLimit:WindowSeconds` | `600` | Length of the rate-limit window. |
 | `Proxy:KnownProxies` | None | Extra proxy addresses whose `X-Forwarded-For` is trusted (`Proxy__KnownProxies__0`, ...). Loopback is always trusted. |
+| `Proxy:ClientHeader` | `X-Forwarded-For` | Header that carries the client address. Set it when a proxy in front of the trusted one passes the client in its own header (`Proxy__ClientHeader`). |
 | `Proxy:KnownNetworks` | None | Proxy networks in CIDR form, for a proxy whose address changes, such as Traefik on Dokploy (`Proxy__KnownNetworks__0`, ...). |
 
 ## API
@@ -113,7 +114,30 @@ The row for one exact name. `200` with `{ "name", "moreVersions", "versions": [.
 
 Traefik sets `X-Forwarded-For` to the real client and drops any value the client sent. The service trusts that header only from loopback, `Proxy:KnownProxies` and `Proxy:KnownNetworks`, so each player gets their own rate limit. Don't publish port 8080 on the host: with the port reachable only through Traefik, nothing else can claim to be the proxy. If every player shares one limit after deploying, check the address Traefik connects from against `Proxy:KnownNetworks`.
 
-Leave Traefik's access log off, or keep client addresses out of it, so the privacy rule below still holds.
+### With Caddy in front of Dokploy
+
+When Caddy is the public entry point and terminates HTTPS, set the Dokploy domain to **HTTP** (HTTPS off) with container port 8080. Traefik then replaces `X-Forwarded-For` with Caddy's address, so Caddy passes the player in a header of its own:
+
+```caddyfile
+api.example.com {
+	request_body {
+		max_size 6MB
+	}
+	reverse_proxy TRAEFIK-HOST:80 {
+		header_up X-Client-IP {remote_host}
+	}
+}
+```
+
+and the application gets one more variable:
+
+```
+Proxy__ClientHeader=X-Client-IP
+```
+
+`header_up` replaces any `X-Client-IP` a client sent, so players can't choose their own address. That holds only while Traefik is reachable through Caddy alone: don't expose Traefik's ports 80 and 443 to the internet, or anyone could skip Caddy and set the header themselves.
+
+Leave Caddy's and Traefik's access logs off, or keep client addresses out of them, so the privacy rule below still holds.
 
 ## Privacy
 
