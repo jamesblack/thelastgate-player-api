@@ -22,12 +22,13 @@ The connection string has no default: the service refuses to start without `Conn
 
 | Key | Default | Meaning |
 |---|---|---|
-| `ConnectionStrings:Catalogue` | None | Postgres connection string. Required. |
+| `ConnectionStrings:Catalogue` | None | Postgres connection string, as `Host=...;...` or a `postgresql://` URL. Required. |
 | `Servers` | `["tlg.abyss.codes_5555"]` | Allow-list of server IDs. Any other ID in a URL gets 404. |
 | `Limits:SpriteMaxExclusive` | `133072` | `sprite` must be in `[0, SpriteMaxExclusive)`. Cannot exceed the default. |
 | `RateLimit:PermitLimit` | `30` | Uploads allowed per client in each window. A client is an IPv4 address or an IPv6 /64. |
 | `RateLimit:WindowSeconds` | `600` | Length of the rate-limit window. |
 | `Proxy:KnownProxies` | None | Extra proxy addresses whose `X-Forwarded-For` is trusted (`Proxy__KnownProxies__0`, ...). Loopback is always trusted. |
+| `Proxy:KnownNetworks` | None | Proxy networks in CIDR form, for a proxy whose address changes, such as Traefik on Dokploy (`Proxy__KnownNetworks__0`, ...). |
 
 ## API
 
@@ -97,23 +98,22 @@ One record by its 64-character lowercase hex key. `200` with the record, or `404
 
 The row for one exact name. `200` with `{ "name", "moreVersions", "versions": [...] }` as above, or `404`.
 
-## Behind Caddy
+## Deploying on Dokploy
 
-Run the service on loopback and let Caddy terminate TLS:
+1. **Database.** In the project, create a PostgreSQL database (version 17). Note its internal connection URL.
+2. **Application.** Create an application from this repo with build type **Dockerfile** (path `Dockerfile`). Turn on **Enable Submodules** for its Git source: the build needs `external/thelastgate-godot`, and fails with a clear message if it's empty. Only Core's source is copied into the build, so the client's art and data never are.
+3. **Environment.**
+   ```
+   ConnectionStrings__Catalogue=postgresql://USER:PASSWORD@DB-APP-NAME:5432/DATABASE
+   Proxy__KnownNetworks__0=10.0.0.0/8
+   ```
+   The connection string can be the database's internal URL as Dokploy shows it, or the `Host=...;Password=...` form. Set `Proxy__KnownNetworks__0` to the subnet of `dokploy-network` (`docker network inspect dokploy-network`); `10.0.0.0/8` covers Swarm's default overlay range.
+4. **Domain.** Add a domain with container port **8080** and HTTPS on. Traefik terminates TLS and forwards to the app.
+5. **Health check.** `GET /health` answers `200 {"status":"ok"}` once the database is reachable. Migrations run on every start and are safe to repeat.
 
-```caddyfile
-api.example.com {
-	request_body {
-		max_size 6MB
-	}
-	reverse_proxy 127.0.0.1:5124
-}
-```
+Traefik sets `X-Forwarded-For` to the real client and drops any value the client sent. The service trusts that header only from loopback, `Proxy:KnownProxies` and `Proxy:KnownNetworks`, so each player gets their own rate limit. Don't publish port 8080 on the host: with the port reachable only through Traefik, nothing else can claim to be the proxy. If every player shares one limit after deploying, check the address Traefik connects from against `Proxy:KnownNetworks`.
 
-- Caddy sets `X-Forwarded-For` to the real client and drops any value the client sent, so rate limiting sees each player rather than Caddy. The service trusts that header only from loopback and `Proxy:KnownProxies`.
-- Start the service with `ASPNETCORE_URLS=http://127.0.0.1:5124`, so only Caddy can reach it.
-- `max_size` refuses oversized bodies at the edge. The service still enforces its own 5 MiB limit after decompression.
-- Leave Caddy's access log off, or keep it from recording client IPs, so the privacy rule below still holds.
+Leave Traefik's access log off, or keep client addresses out of it, so the privacy rule below still holds.
 
 ## Privacy
 

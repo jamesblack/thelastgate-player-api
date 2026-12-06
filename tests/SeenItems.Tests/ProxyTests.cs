@@ -55,6 +55,16 @@ public sealed class ProxyTests(PostgresFixture postgres) : IDisposable
         Assert.Equal(HttpStatusCode.OK, await Upload(client, "203.0.113.2"));
     }
 
+    [Fact]
+    public async Task A_configured_proxy_network_is_trusted()
+    {
+        await postgres.ResetAsync();
+        var client = ClientFrom("10.0.1.7", ("Proxy:KnownNetworks:0", "10.0.0.0/8"));
+
+        Assert.Equal(HttpStatusCode.OK, await Upload(client, "203.0.113.1"));
+        Assert.Equal(HttpStatusCode.OK, await Upload(client, "203.0.113.2"));
+    }
+
     private HttpClient ClientFrom(string peer, params (string Key, string Value)[] settings) =>
         api.CreateClient(
             configure: services => services.AddSingleton<IStartupFilter>(new PeerAddress(IPAddress.Parse(peer))),

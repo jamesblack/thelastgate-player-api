@@ -6,6 +6,7 @@ using SeenItems.Api.Catalogue;
 using SeenItems.Api.Search;
 using SeenItems.Api.Servers;
 using SeenItems.Api.Upload;
+using IPNetwork = System.Net.IPNetwork;
 
 const int maxSprite = 133072;
 var builder = WebApplication.CreateBuilder(args);
@@ -24,11 +25,17 @@ builder.Services.AddSingleton(sp => new RecordValidator(
     sp.GetRequiredService<TimeProvider>()));
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
 {
-    // Loopback is trusted by default, for Caddy on the same host. A proxy elsewhere is listed by address.
+    // Loopback is trusted by default. A proxy elsewhere is listed by address, or by network when its address
+    // changes, as Traefik's does on Dokploy's Docker network.
     options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
     foreach (var proxy in builder.Configuration.GetSection("Proxy:KnownProxies").Get<string[]>() ?? [])
     {
         options.KnownProxies.Add(IPAddress.Parse(proxy));
+    }
+
+    foreach (var network in builder.Configuration.GetSection("Proxy:KnownNetworks").Get<string[]>() ?? [])
+    {
+        options.KnownIPNetworks.Add(IPNetwork.Parse(network));
     }
 });
 builder.Services.AddRateLimiter(options =>
@@ -99,7 +106,9 @@ static int SpriteMax(IConfiguration config)
 }
 
 static string CatalogueConnection(IConfiguration config) =>
-    config.GetConnectionString("Catalogue")
-    ?? throw new InvalidOperationException("ConnectionStrings__Catalogue (ConnectionStrings:Catalogue) is not set.");
+    CatalogueConnectionString.Normalize(
+        config.GetConnectionString("Catalogue")
+        ?? throw new InvalidOperationException(
+            "ConnectionStrings__Catalogue (ConnectionStrings:Catalogue) is not set."));
 
 public partial class Program;
