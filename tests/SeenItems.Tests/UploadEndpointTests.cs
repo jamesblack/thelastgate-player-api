@@ -3,16 +3,13 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text;
-using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using SeenItems.Api.Catalogue;
-using SeenItems.Api.Json;
 using SeenItems.Api.Upload;
 using TheLastGate.Items.Seen;
 
@@ -24,15 +21,28 @@ public sealed class UploadEndpointTests(PostgresFixture postgres) : IAsyncLifeti
     private const string Server = "tlg.abyss.codes_5555";
     private const string Url = $"/v1/servers/{Server}/seen-items";
 
-    private readonly List<WebApplicationFactory<Program>> factories = [];
+    private readonly ApiHarness api = new(postgres);
 
     public async Task InitializeAsync() => await postgres.ResetAsync();
 
     public Task DisposeAsync()
     {
-        foreach (var factory in factories) factory.Dispose();
+        api.Dispose();
         return Task.CompletedTask;
     }
+
+    private HttpClient CreateClient(
+        string? environment = null,
+        Action<IServiceCollection>? configure = null,
+        params (string Key, string Value)[] settings) => api.CreateClient(environment, configure, settings);
+
+    private static JsonNode ToNode(SeenItem item) => ApiHarness.ToNode(item);
+
+    private static string Envelope(params SeenItem[] items) => ApiHarness.Envelope(items);
+
+    private static string Envelope(params JsonNode[] items) => ApiHarness.Envelope(items);
+
+    private static StringContent Json(string json) => ApiHarness.Json(json);
 
     [Fact]
     public async Task Valid_upload_is_accepted_and_stored()
@@ -209,22 +219,6 @@ public sealed class UploadEndpointTests(PostgresFixture postgres) : IAsyncLifeti
         Assert.Equal("""{"error":"internal error"}""", text);
     }
 
-    private HttpClient CreateClient(
-        string? environment = null,
-        Action<IServiceCollection>? configure = null,
-        params (string Key, string Value)[] settings)
-    {
-        var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
-        {
-            builder.UseSetting("ConnectionStrings:Catalogue", postgres.ConnectionString);
-            if (environment is not null) builder.UseEnvironment(environment);
-            if (configure is not null) builder.ConfigureServices(configure);
-            foreach (var (key, value) in settings) builder.UseSetting(key, value);
-        });
-        factories.Add(factory);
-        return factory.CreateClient();
-    }
-
     private async Task<long> StoredCountAsync(string? key = null)
     {
         await using var connection = new NpgsqlConnection(postgres.ConnectionString);
@@ -235,16 +229,6 @@ public sealed class UploadEndpointTests(PostgresFixture postgres) : IAsyncLifeti
         command.Parameters.AddWithValue("key", (object?)key ?? DBNull.Value);
         return (long)(await command.ExecuteScalarAsync())!;
     }
-
-    private static JsonNode ToNode(SeenItem item) => JsonSerializer.SerializeToNode(item, SeenJson.Options)!;
-
-    private static string Envelope(params SeenItem[] items) => Envelope(items.Select(ToNode).ToArray());
-
-    private static string Envelope(params JsonNode[] items) =>
-        new JsonObject
-            { ["version"] = 1, ["data"] = new JsonObject { ["items"] = new JsonArray(items) } }.ToJsonString();
-
-    private static StringContent Json(string json) => new(json, Encoding.UTF8, "application/json");
 
     private static ByteArrayContent Gzip(string json)
     {

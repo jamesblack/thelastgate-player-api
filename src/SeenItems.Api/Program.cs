@@ -2,6 +2,7 @@ using System.Net;
 using System.Threading.RateLimiting;
 using Npgsql;
 using SeenItems.Api.Catalogue;
+using SeenItems.Api.Search;
 using SeenItems.Api.Servers;
 using SeenItems.Api.Upload;
 
@@ -16,6 +17,7 @@ builder.Services.AddSingleton(sp =>
         sp.GetRequiredService<IConfiguration>().GetConnectionString("Catalogue")
         ?? throw new InvalidOperationException("ConnectionStrings:Catalogue is not set.")));
 builder.Services.AddSingleton<CatalogueWriter>();
+builder.Services.AddSingleton<CatalogueReader>();
 builder.Services.AddSingleton(sp => new ServerList(
     sp.GetRequiredService<IConfiguration>().GetSection("Servers").Get<string[]>() ?? ["tlg.abyss.codes_5555"]));
 builder.Services.AddSingleton(sp => new RecordValidator(
@@ -61,6 +63,7 @@ app.Use(async (context, next) =>
 app.UseRateLimiter();
 app.UseRequestDecompression();
 app.MapUpload();
+app.MapItems();
 
 app.Run();
 
