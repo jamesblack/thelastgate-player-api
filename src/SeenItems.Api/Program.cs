@@ -47,6 +47,12 @@ Migrator.Run(
     app.Configuration.GetConnectionString("Catalogue")
     ?? throw new InvalidOperationException("ConnectionStrings:Catalogue is not set."));
 
+// First in the pipeline, so it answers before the automatic Development exception page can show details.
+app.UseExceptionHandler(errors => errors.Run(async context =>
+{
+    context.Response.StatusCode = StatusCodes.Status500InternalServerError;
+    await context.Response.WriteAsJsonAsync(new { error = "internal error" });
+}));
 app.Use(async (context, next) =>
 {
     context.Response.Headers.XContentTypeOptions = "nosniff";

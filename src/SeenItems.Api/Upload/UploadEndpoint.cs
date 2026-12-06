@@ -34,6 +34,14 @@ public static class UploadEndpoint
         {
             return Results.Json(new { error = e.Message }, SeenJson.Options, statusCode: e.StatusCode);
         }
+        catch (BadHttpRequestException e)
+        {
+            // Kestrel's own body limit, hit while reading.
+            var status = e.StatusCode == StatusCodes.Status413PayloadTooLarge
+                ? StatusCodes.Status413PayloadTooLarge
+                : StatusCodes.Status400BadRequest;
+            return Results.Json(new { error = "request body rejected" }, SeenJson.Options, statusCode: status);
+        }
 
         var accepted = new List<SeenItem>();
         var rejected = new List<Rejection>();

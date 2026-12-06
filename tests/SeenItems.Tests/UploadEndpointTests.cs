@@ -5,9 +5,15 @@ using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
+using SeenItems.Api.Catalogue;
 using SeenItems.Api.Json;
+using SeenItems.Api.Upload;
 using TheLastGate.Items.Seen;
 
 namespace SeenItems.Tests;
@@ -155,7 +161,7 @@ public sealed class UploadEndpointTests(PostgresFixture postgres) : IAsyncLifeti
     [Fact]
     public async Task Upload_over_the_rate_limit_is_429()
     {
-        var client = CreateClient(("RateLimit:PermitLimit", "2"));
+        var client = CreateClient(settings: ("RateLimit:PermitLimit", "2"));
         var body = Envelope(Samples.PickAxe());
 
         Assert.Equal(HttpStatusCode.OK, (await client.PostAsync(Url, Json(body))).StatusCode);
@@ -163,11 +169,56 @@ public sealed class UploadEndpointTests(PostgresFixture postgres) : IAsyncLifeti
         Assert.Equal(HttpStatusCode.TooManyRequests, (await client.PostAsync(Url, Json(body))).StatusCode);
     }
 
-    private HttpClient CreateClient(params (string Key, string Value)[] settings)
+    [Fact]
+    public async Task Plain_body_over_5_MiB_is_413_from_the_reader()
+    {
+        await using var body = new MemoryStream(
+            Encoding.UTF8.GetBytes(
+                "{\"version\":1,\"data\":{\"items\":[]},\"pad\":\"" + new string('a', 6 * 1024 * 1024) + "\"}"));
+
+        var e = await Assert.ThrowsAsync<UploadException>(() => UploadReader.ReadAsync(body, CancellationToken.None));
+
+        Assert.Equal(413, e.StatusCode);
+    }
+
+    [Fact]
+    public async Task Kestrel_body_limit_error_is_413_json()
+    {
+        var client = CreateClient(
+            configure: services => services.AddTransient<IStartupFilter, ThrowingBodyFilter>());
+
+        var response = await client.PostAsync(Url, Json(Envelope(Samples.PickAxe())));
+
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, response.StatusCode);
+        Assert.Equal("application/json", response.Content.Headers.ContentType?.MediaType);
+    }
+
+    [Fact]
+    public async Task Database_failure_is_a_bare_500_even_in_Development()
+    {
+        var client = CreateClient(
+            "Development",
+            services => services.AddSingleton(
+                new CatalogueWriter(
+                    NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Timeout=1;Username=x;Password=x;Database=x"))));
+
+        var response = await client.PostAsync(Url, Json(Envelope(Samples.PickAxe())));
+
+        Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+        var text = await response.Content.ReadAsStringAsync();
+        Assert.Equal("""{"error":"internal error"}""", text);
+    }
+
+    private HttpClient CreateClient(
+        string? environment = null,
+        Action<IServiceCollection>? configure = null,
+        params (string Key, string Value)[] settings)
     {
         var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseSetting("ConnectionStrings:Catalogue", postgres.ConnectionString);
+            if (environment is not null) builder.UseEnvironment(environment);
+            if (configure is not null) builder.ConfigureServices(configure);
             foreach (var (key, value) in settings) builder.UseSetting(key, value);
         });
         factories.Add(factory);
@@ -207,5 +258,46 @@ public sealed class UploadEndpointTests(PostgresFixture postgres) : IAsyncLifeti
         content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
         content.Headers.ContentEncoding.Add("gzip");
         return content;
+    }
+
+    private sealed class ThrowingBodyFilter : IStartupFilter
+    {
+        public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
+        {
+            app.Use((context, nextMiddleware) =>
+            {
+                context.Request.Body = new ThrowingStream();
+                return nextMiddleware();
+            });
+            next(app);
+        };
+    }
+
+    private sealed class ThrowingStream : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default) =>
+            throw new BadHttpRequestException("too large", StatusCodes.Status413PayloadTooLarge);
+
+        public override int Read(byte[] buffer, int offset, int count) =>
+            throw new BadHttpRequestException("too large", StatusCodes.Status413PayloadTooLarge);
+
+        public override void Flush()
+        {
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 }
