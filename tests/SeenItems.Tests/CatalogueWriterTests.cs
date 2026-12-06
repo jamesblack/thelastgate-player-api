@@ -205,6 +205,58 @@ public sealed class CatalogueWriterTests(PostgresFixture postgres) : IDisposable
     }
 
     [Fact]
+    public async Task Concurrent_fold_works_when_the_session_defaults_to_repeatable_read()
+    {
+        var connectionString = new NpgsqlConnectionStringBuilder(postgres.ConnectionString)
+        {
+            Options = @"-c default_transaction_isolation=repeatable\ read",
+        }.ConnectionString;
+        await using var repeatableRead = NpgsqlDataSource.Create(connectionString);
+        await using (var show = repeatableRead.CreateCommand("SHOW default_transaction_isolation"))
+        {
+            Assert.Equal("repeatable read", await show.ExecuteScalarAsync());
+        }
+
+        var placeholder = Placeholder(At("00:30"), At("05:00"));
+        var plain = PlainRamsay(At("01:00"), At("02:00"));
+
+        await postgres.ResetAsync();
+
+        // Holding the items table makes both merges start (and take their snapshots) before either can finish.
+        await using var blocker = await db.OpenConnectionAsync();
+        await using var hold = await blocker.BeginTransactionAsync();
+        await using (var lockItems = new NpgsqlCommand("LOCK TABLE items IN EXCLUSIVE MODE", blocker, hold))
+        {
+            await lockItems.ExecuteNonQueryAsync();
+        }
+
+        var merges = Task.WhenAll(
+            Task.Run(() =>
+                new CatalogueWriter(repeatableRead).MergeAsync(Server, [placeholder], CancellationToken.None)),
+            Task.Run(() => new CatalogueWriter(repeatableRead).MergeAsync(Server, [plain], CancellationToken.None)));
+        await WaitForBlockedAsync(2);
+        await hold.CommitAsync();
+        await merges;
+
+        var tables = await TablesAsync();
+        var row = Assert.Single(tables.Items);
+        Assert.Equal(plain.Key, row.Key);
+        Assert.Equal([new BlessingRow(Server, "The Ramsay", "Osiris")], tables.Blessings);
+    }
+
+    private async Task WaitForBlockedAsync(int count)
+    {
+        await using var command = db.CreateCommand("SELECT count(*) FROM pg_locks WHERE NOT granted");
+        for (var attempt = 0; attempt < 500; attempt++)
+        {
+            if ((long)(await command.ExecuteScalarAsync())! >= count) return;
+            await Task.Delay(10);
+        }
+
+        throw new TimeoutException($"{count} merges never blocked.");
+    }
+
+    [Fact]
     public async Task Upload_of_20000_names_fits_the_lock_table()
     {
         var items = Enumerable.Range(0, 20_000)

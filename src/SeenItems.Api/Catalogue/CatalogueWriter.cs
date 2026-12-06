@@ -1,3 +1,4 @@
+using System.Data;
 using System.Data.Common;
 using System.Text.Json;
 using Dapper;
@@ -82,7 +83,8 @@ public sealed class CatalogueWriter(NpgsqlDataSource db)
     public async Task MergeAsync(string server, IReadOnlyList<SeenItem> items, CancellationToken ct)
     {
         await using var connection = await db.OpenConnectionAsync(ct);
-        await using var transaction = await connection.BeginTransactionAsync(ct);
+        // The name locks only work if each statement after them takes a fresh snapshot.
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
 
         await connection.ExecuteAsync(
             new CommandDefinition(
