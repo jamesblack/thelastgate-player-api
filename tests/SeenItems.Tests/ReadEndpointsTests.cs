@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using SeenItems.Api.Catalogue;
 using SeenItems.Api.Json;
@@ -177,6 +178,31 @@ public sealed class ReadEndpointsTests(PostgresFixture postgres) : IAsyncLifetim
         var response = await client.GetAsync($"{Base}/by-name/Pick%00Axe");
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Health_is_ok_when_the_database_answers()
+    {
+        var client = api.CreateClient();
+
+        var response = await client.GetAsync("/health");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("""{"status":"ok"}""", await response.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task Health_is_unavailable_without_details_when_the_database_is_down()
+    {
+        var client = api.CreateClient(
+            "Development",
+            services => services.AddSingleton(
+                NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Timeout=1;Username=x;Password=x;Database=x")));
+
+        var response = await client.GetAsync("/health");
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.Equal("""{"status":"unavailable"}""", await response.Content.ReadAsStringAsync());
     }
 
     private async Task<HttpClient> UploadedAsync(params SeenItem[] items)

@@ -64,6 +64,21 @@ app.UseRateLimiter();
 app.UseRequestDecompression();
 app.MapUpload();
 app.MapItems();
+app.MapGet(
+    "/health",
+    async (NpgsqlDataSource db, CancellationToken ct) =>
+    {
+        try
+        {
+            await using var command = db.CreateCommand("SELECT 1");
+            await command.ExecuteScalarAsync(ct);
+            return Results.Json(new { status = "ok" });
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            return Results.Json(new { status = "unavailable" }, statusCode: StatusCodes.Status503ServiceUnavailable);
+        }
+    });
 
 app.Run();
 

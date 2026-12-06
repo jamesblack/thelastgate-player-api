@@ -1,0 +1,108 @@
+# The Last Gate seen items service
+
+An HTTP API with a Postgres database. The game client uploads the items it has seen, the service merges them into one catalogue per game server, and it serves search results that match the in-game Items page. Keys, name parts and search rules come from the client's `TheLastGate.Core`, which is a git submodule.
+
+## Running locally
+
+```sh
+git submodule update --init
+git config core.hooksPath .githooks
+dotnet tool restore
+docker compose up -d
+dotnet run --project src/SeenItems.Api
+```
+
+The service creates and migrates its tables on start. `dotnet test` starts its own Postgres through Testcontainers, so Docker must be running.
+
+## Configuration
+
+Standard ASP.NET Core configuration. In production, set keys through environment variables, with `__` for `:` (for example `ConnectionStrings__Catalogue`).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `ConnectionStrings:Catalogue` | `Host=localhost;Database=seenitems;Username=seenitems;Password=seenitems` | Postgres connection string. Required. |
+| `Servers` | `["tlg.abyss.codes_5555"]` | Allow-list of server IDs. Any other ID in a URL gets 404. |
+| `Limits:SpriteMaxExclusive` | `133072` | `sprite` must be in `[0, SpriteMaxExclusive)`. Cannot exceed the default. |
+| `RateLimit:PermitLimit` | `30` | Uploads allowed per IP in each window. |
+| `RateLimit:WindowSeconds` | `600` | Length of the rate-limit window. |
+
+## API
+
+All responses are `application/json` with `X-Content-Type-Options: nosniff`. A server error is `500 {"error":"internal error"}`. `{serverId}` must be in `Servers`, otherwise the answer is 404.
+
+### `GET /health`
+
+`200 {"status":"ok"}` when the database answers. `503 {"status":"unavailable"}` when it does not. It is not rate-limited.
+
+### `POST /v1/servers/{serverId}/seen-items`
+
+Uploads records. The body is JSON, optionally gzip-compressed with `Content-Encoding: gzip`, at most 5 MiB after decompression:
+
+```json
+{ "version": 1, "data": { "items": [ { "key": "7fae3710...", "name": "The Ramsay", "statsKnown": false,
+  "description": "", "stats": [], "effects": [], "otherLines": [], "canBe": [], "blessings": ["Osiris"],
+  "firstSeen": "2026-12-06T17:18:42.2113912+00:00", "lastSeen": "2026-12-06T17:18:42.2113912+00:00",
+  "sprite": null, "prefix": "", "baseName": "The Ramsay", "suffix": "" } ] } }
+```
+
+Each record is validated on its own and the valid ones are merged in one transaction. Re-sending an upload changes nothing. Limits: `version` is 1, at most 20,000 records, `name` 1 to 39 characters, other strings at most 500, `stats`, `effects` and `otherLines` at most 64 entries each, times no more than 5 minutes in the future and not before 2000-01-01, `sprite` in range, no control, format, private-use, surrogate or unassigned characters in any string, and `key` must match the record.
+
+```json
+{ "accepted": 1, "rejected": [ { "key": "bc7e3197...", "reason": "too long: description" } ], "receivedAt": "2026-12-06T18:00:00.123456+00:00" }
+```
+
+Status codes: `200`, `400` (bad JSON, bad gzip, `version` not 1, `data.items` not an array), `404` (unknown server), `413` (body or record count over the limit), `429` (rate limit: 30 uploads per IP per 10 minutes by default).
+
+### `GET /v1/servers/{serverId}/items`
+
+Searches, with the same filtering and sorting as the in-game Items page. One row per item name.
+
+| Parameter | Meaning |
+|---|---|
+| `q` | Case-insensitive substring of the name, at most 100 characters. |
+| `stat` | Repeatable, at most 16. `Name`, `Name:min`, `Name::max` or `Name:min:max`. The item must have the stat with `passive` inside the inclusive bounds. |
+| `enchantable`, `soulstoneable` | `true` or `false`. |
+| `sort` | `Name` (default), `Last seen`, `First seen` or a stat name. |
+| `order` | `asc` (default) or `desc`. |
+| `page` | From 1. Default 1. |
+| `pageSize` | 1 to 200. Default 100. |
+
+`GET /v1/servers/tlg.abyss.codes_5555/items?q=pick&stat=Weapon%20Value:5&sort=Name`
+
+```json
+{ "rows": [ { "name": "Pick-Axe", "moreVersions": false, "versions": [ { "key": "bc7e3197...", "name": "Pick-Axe", "...": "..." } ] } ],
+  "page": 1, "pageSize": 100, "total": 1 }
+```
+
+`versions` is ordered best first (versions with stats, then latest `lastSeen`), with at most the 50 most recent. `moreVersions` is true when there are more. Every version carries the name's blessings. Status codes: `200`, `400` (`{"error": "..."}` naming the bad parameter), `404`.
+
+### `GET /v1/servers/{serverId}/items/{key}`
+
+One record by its 64-character lowercase hex key. `200` with the record, or `404`.
+
+### `GET /v1/servers/{serverId}/items/by-name/{name}`
+
+The row for one exact name. `200` with `{ "name", "moreVersions", "versions": [...] }` as above, or `404`.
+
+## Privacy
+
+No uploader identity is stored or logged: no IP, user agent, account, character or upload ID. Request bodies are never logged. An IP lives only in the rate limiter's memory.
+
+## Client obligations
+
+The catalogue is written by anyone, so the service validates every record and serves only plain, bounded data. Clients must still:
+
+- Treat every response as untrusted. Run each received record through the same checks the service applies to uploads, and drop any that fail.
+- Show item text as plain text only. No BBCode, markup or rich text for API data.
+- Bounds-check `sprite` before using it, and cap how much is read from a response.
+- Use the data only for display. Never let it drive commands or file paths, or write into the player's own seen-items log.
+
+## Updating Core
+
+Core lives in `external/thelastgate-godot`. Changes to it are made in the client repository. To pick them up, move the submodule to the new commit, run `dotnet test`, and commit the changed submodule pointer:
+
+```sh
+git -C external/thelastgate-godot fetch
+git -C external/thelastgate-godot checkout <commit>
+git add external/thelastgate-godot
+```
