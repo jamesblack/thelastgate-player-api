@@ -1,5 +1,4 @@
 using System.Data;
-using System.Data.Common;
 using System.Text.Json;
 using Dapper;
 using Npgsql;
@@ -22,8 +21,15 @@ public sealed class CatalogueWriter(NpgsqlDataSource db)
         ORDER BY b
         """;
 
-    private const string AddBlessing =
-        "INSERT INTO name_blessings (server, name, god) VALUES (@Server, @Name, @God) ON CONFLICT DO NOTHING";
+    // Statements per round trip.
+    private const int BatchSize = 1000;
+
+    private const string AddBlessings =
+        """
+        INSERT INTO name_blessings (server, name, god)
+        SELECT @Server, b.name, b.god FROM unnest(@Names, @Gods) AS b(name, god)
+        ON CONFLICT DO NOTHING
+        """;
 
     private const string Columns =
         "INSERT INTO items (server, key, name, stats_known, description, effects, other_lines, can_be, first_seen, "
@@ -70,12 +76,13 @@ public sealed class CatalogueWriter(NpgsqlDataSource db)
           """
         + Upsert;
 
+    // A key's stats are part of the key, so every record with that key brings the same stats.
     private const string AddStats =
         """
         INSERT INTO item_stats (server, key, position, name, kind, passive, active, required, rank_name)
-        SELECT @Server, @Key, s.position - 1, s.name, s.kind, s.passive, s.active, s.required, s.rank_name
-        FROM unnest(@Names, @Kinds, @Passives, @Actives, @Requireds, @RankNames)
-          WITH ORDINALITY AS s(name, kind, passive, active, required, rank_name, position)
+        SELECT @Server, s.key, s.position, s.name, s.kind, s.passive, s.active, s.required, s.rank_name
+        FROM unnest(@Keys, @Positions, @Names, @Kinds, @Passives, @Actives, @Requireds, @RankNames)
+          AS s(key, position, name, kind, passive, active, required, rank_name)
         ON CONFLICT DO NOTHING
         """;
 
@@ -93,76 +100,92 @@ public sealed class CatalogueWriter(NpgsqlDataSource db)
                 transaction,
                 cancellationToken: ct));
 
-        // One record at a time, because one multi-row INSERT can't touch the same row twice.
-        var ordered = items
-            .OrderBy(item => item.Name, StringComparer.Ordinal)
-            .ThenBy(item => item.Key, StringComparer.Ordinal);
-        foreach (var item in ordered)
-        {
-            await MergeAsync(transaction, server, item, ct);
-        }
-
-        await transaction.CommitAsync(ct);
-    }
-
-    private static async Task MergeAsync(DbTransaction transaction, string server, SeenItem item, CancellationToken ct)
-    {
-        var connection = transaction.Connection!;
-
         Task<int> Run(string sql, object parameters) =>
             connection.ExecuteAsync(new CommandDefinition(sql, parameters, transaction, cancellationToken: ct));
 
-        foreach (var god in item.Blessings)
+        var blessings = items.SelectMany(item => item.Blessings.Select(god => (item.Name, God: god))).ToArray();
+        await Run(
+            AddBlessings,
+            new
+            {
+                Server = server,
+                Names = blessings.Select(blessing => blessing.Name).ToArray(),
+                Gods = blessings.Select(blessing => blessing.God).ToArray(),
+            });
+
+        // One record at a time, because one multi-row INSERT can't touch the same row twice. The statements are sent
+        // in batches to save round trips, and a batch runs them in order, each seeing the ones before.
+        var ordered = items
+            .OrderBy(item => item.Name, StringComparer.Ordinal)
+            .ThenBy(item => item.Key, StringComparer.Ordinal);
+        await using var batch = new NpgsqlBatch(connection, transaction);
+        foreach (var item in ordered)
         {
-            await Run(AddBlessing, new { Server = server, item.Name, God = god });
+            var command = new NpgsqlBatchCommand(item.StatsKnown ? UpsertPlain : UpsertPlaceholder);
+            command.Parameters.AddRange(Row(server, item));
+            batch.BatchCommands.Add(command);
+            if (batch.BatchCommands.Count >= BatchSize)
+            {
+                await batch.ExecuteNonQueryAsync(ct);
+                batch.BatchCommands.Clear();
+            }
         }
 
-        var row = Row(server, item);
-        if (!item.StatsKnown)
+        if (batch.BatchCommands.Count > 0)
         {
-            await Run(UpsertPlaceholder, row);
-            return;
+            await batch.ExecuteNonQueryAsync(ct);
         }
 
-        await Run(UpsertPlain, row);
+        // Only records with stats are kept with their key, so these all have a row.
+        var stats = items
+            .Where(item => item.StatsKnown)
+            .SelectMany(item =>
+                item.Stats.Select((stat, position) => (item.Key, Position: (short)position, Stat: stat)))
+            .ToArray();
         await Run(
             AddStats,
             new
             {
                 Server = server,
-                item.Key,
-                Names = item.Stats.Select(stat => stat.Name).ToArray(),
-                Kinds = item.Stats.Select(stat => stat.Kind).ToArray(),
-                Passives = item.Stats.Select(stat => stat.Passive).ToArray(),
-                Actives = item.Stats.Select(stat => stat.Active).ToArray(),
-                Requireds = item.Stats.Select(stat => stat.Required).ToArray(),
-                RankNames = item.Stats.Select(stat => stat.RankName).ToArray(),
+                Keys = stats.Select(row => row.Key).ToArray(),
+                Positions = stats.Select(row => row.Position).ToArray(),
+                Names = stats.Select(row => row.Stat.Name).ToArray(),
+                Kinds = stats.Select(row => row.Stat.Kind).ToArray(),
+                Passives = stats.Select(row => row.Stat.Passive).ToArray(),
+                Actives = stats.Select(row => row.Stat.Active).ToArray(),
+                Requireds = stats.Select(row => row.Stat.Required).ToArray(),
+                RankNames = stats.Select(row => row.Stat.RankName).ToArray(),
             });
+
+        await transaction.CommitAsync(ct);
     }
 
+    // Typed, so a null still has its column's type.
+    private static NpgsqlParameter<T> P<T>(string name, T value) => new(name, value);
+
     // Name parts are always Core's, never the uploaded ones. Npgsql only writes timestamptz with a zero offset.
-    private static object Row(string server, SeenItem item)
+    private static NpgsqlParameter[] Row(string server, SeenItem item)
     {
         var parts = SeenItemNames.Split(item.Name);
-        return new
-        {
-            Server = server,
-            item.Key,
-            item.Name,
-            item.StatsKnown,
-            item.Description,
-            Effects = JsonSerializer.Serialize(item.Effects, SeenJson.Options),
-            OtherLines = JsonSerializer.Serialize(item.OtherLines, SeenJson.Options),
-            CanBe = JsonSerializer.Serialize(item.CanBe, SeenJson.Options),
-            FirstSeen = item.FirstSeen.ToUniversalTime(),
-            LastSeen = item.LastSeen.ToUniversalTime(),
-            item.Sprite,
-            SpriteSeen = item.Sprite is null ? (DateTimeOffset?)null : item.LastSeen.ToUniversalTime(),
-            parts.Prefix,
-            parts.BaseName,
-            parts.Suffix,
-            PrefixOrder = SeenItemNames.PrefixOrder(parts.Prefix),
-            SuffixOrder = SeenItemNames.SuffixOrder(parts.Suffix),
-        };
+        return
+        [
+            P("Server", server),
+            P("Key", item.Key),
+            P("Name", item.Name),
+            P("StatsKnown", item.StatsKnown),
+            P("Description", item.Description),
+            P("Effects", JsonSerializer.Serialize(item.Effects, SeenJson.Options)),
+            P("OtherLines", JsonSerializer.Serialize(item.OtherLines, SeenJson.Options)),
+            P("CanBe", JsonSerializer.Serialize(item.CanBe, SeenJson.Options)),
+            P("FirstSeen", item.FirstSeen.ToUniversalTime()),
+            P("LastSeen", item.LastSeen.ToUniversalTime()),
+            P("Sprite", item.Sprite),
+            P<DateTimeOffset?>("SpriteSeen", item.Sprite is null ? null : item.LastSeen.ToUniversalTime()),
+            P("Prefix", parts.Prefix),
+            P("BaseName", parts.BaseName),
+            P("Suffix", parts.Suffix),
+            P("PrefixOrder", SeenItemNames.PrefixOrder(parts.Prefix)),
+            P("SuffixOrder", SeenItemNames.SuffixOrder(parts.Suffix)),
+        ];
     }
 }

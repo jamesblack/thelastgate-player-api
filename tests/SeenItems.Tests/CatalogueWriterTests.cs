@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Npgsql;
 using SeenItems.Api.Catalogue;
 using TheLastGate.Items.Seen;
@@ -257,17 +258,23 @@ public sealed class CatalogueWriterTests(PostgresFixture postgres) : IDisposable
     }
 
     [Fact]
-    public async Task Upload_of_20000_names_fits_the_lock_table()
+    public async Task Upload_of_20000_names_fits_the_lock_table_in_reasonable_time()
     {
         var items = Enumerable.Range(0, 20_000)
             .Select(i => Samples.With(Samples.PickAxe(), $"Item {i:D5}"))
             .ToArray();
+        await postgres.ResetAsync();
 
-        var tables = await MergedAsync(items);
+        var timer = Stopwatch.StartNew();
+        await Writer().MergeAsync(Server, items, CancellationToken.None);
+        timer.Stop();
 
+        var tables = await TablesAsync();
         Assert.Equal(
             items.Select(item => item.Name).Order(StringComparer.Ordinal),
             tables.Items.Select(row => row.Name).Order(StringComparer.Ordinal));
+        Assert.Equal(items.Length * Samples.PickAxe().Stats.Count, tables.Stats.Count);
+        Assert.True(timer.Elapsed < TimeSpan.FromSeconds(60), $"The merge took {timer.Elapsed}.");
     }
 
     [Fact]
