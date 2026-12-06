@@ -49,13 +49,15 @@ public sealed class SchemaTests(PostgresFixture postgres)
     public static TheoryData<string> BadRows() => new()
     {
         Item(new string('a', 40), "NULL"),
-        Item("Pick-Axe", "-1"),
+        Item("Pick-Axe", "-1", "now()"),
+        Item("Pick-Axe", "5"),
+        Item("Pick-Axe", "NULL", "now()"),
         $"INSERT INTO items VALUES ('s', '{Key}', 'Pick-Axe', true, '', '[]', '[]', '[]', now(), now(), NULL, '', 'Pick-Axe', '', 0, 0);"
         + $"INSERT INTO item_stats VALUES ('s', '{Key}', 0, 'Agility', 'Big', 0, 0, NULL, '')",
         "INSERT INTO name_blessings VALUES ('s', 'Pick-Axe', 'Zeus')",
     };
 
-    private static string Item(string name, string sprite) =>
+    private static string Item(string name, string sprite, string spriteSeen = "NULL") =>
         $"INSERT INTO items VALUES ('s', '{Key}', '{name}', true, '', '[]', '[]', '[]', now(), now(), "
-        + $"{sprite}, '', '{name}', '', 0, 0)";
+        + $"{sprite}, '', '{name}', '', 0, 0, {spriteSeen})";
 }

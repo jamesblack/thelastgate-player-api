@@ -19,7 +19,8 @@ public sealed record ItemRow(
     string BaseName,
     string Suffix,
     int PrefixOrder,
-    int SuffixOrder);
+    int SuffixOrder,
+    DateTime? SpriteSeen);
 
 public sealed record StatRow(
     string Server,
@@ -48,7 +49,7 @@ public sealed record CatalogueTables(
             SELECT server, key, name, stats_known AS StatsKnown, description, effects::text AS effects,
               other_lines::text AS OtherLines, can_be::text AS CanBe, first_seen AS FirstSeen,
               last_seen AS LastSeen, sprite, prefix, base_name AS BaseName, suffix, prefix_order AS PrefixOrder,
-              suffix_order AS SuffixOrder
+              suffix_order AS SuffixOrder, sprite_seen AS SpriteSeen
             FROM items ORDER BY server COLLATE "C", key COLLATE "C"
             """);
         var stats = await connection.QueryAsync<StatRow>(

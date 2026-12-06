@@ -106,6 +106,20 @@ public sealed class CatalogueWriterTests(PostgresFixture postgres) : IDisposable
     }
 
     [Fact]
+    public async Task Sprite_survives_a_later_sighting_without_one()
+    {
+        var withSprite = Sighting(At("02:00"), 20);
+        var withoutSprite = Sighting(At("03:00"), null);
+
+        var forward = await MergedAsync([withSprite], [withoutSprite]);
+        var backward = await MergedAsync([withoutSprite], [withSprite]);
+
+        backward.AssertSameAs(forward);
+        var row = Assert.Single(forward.Items);
+        Assert.Equal((20, Utc(At("02:00")), Utc(At("03:00"))), (row.Sprite, row.SpriteSeen, row.LastSeen));
+    }
+
+    [Fact]
     public async Task Sprite_tie_takes_higher()
     {
         var low = Sighting(At("02:00"), 5);

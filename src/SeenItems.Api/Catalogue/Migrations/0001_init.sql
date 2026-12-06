@@ -15,8 +15,10 @@ CREATE TABLE items (
   suffix       TEXT NOT NULL,
   prefix_order INTEGER NOT NULL,
   suffix_order INTEGER NOT NULL,
+  sprite_seen  TIMESTAMPTZ NULL,         -- lastSeen of the sighting the sprite came from
   PRIMARY KEY (server, key),
-  CHECK (first_seen <= last_seen)
+  CHECK (first_seen <= last_seen),
+  CHECK ((sprite IS NULL) = (sprite_seen IS NULL))
 );
 CREATE INDEX items_by_name ON items (server, name);
 

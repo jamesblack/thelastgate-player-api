@@ -11,28 +11,35 @@ namespace SeenItems.Api.Catalogue;
 public sealed class CatalogueWriter(NpgsqlDataSource db)
 {
     // Serialises every upload's work on one name, so a placeholder and its plain item can't race past each other.
-    private const string LockName =
-        "SELECT pg_advisory_xact_lock(hashtextextended(@Server || chr(29) || @Name, 0))";
+    // All of an upload's locks are taken at once in hash order, so two uploads can't wait on each other even when
+    // two names share a hash.
+    private const string LockNames =
+        """
+        SELECT pg_advisory_xact_lock(h)
+        FROM (SELECT DISTINCT hashtextextended(@Server || chr(29) || n, 0) AS h FROM unnest(@Names) AS n) AS locks
+        ORDER BY h
+        """;
 
     private const string AddBlessing =
         "INSERT INTO name_blessings (server, name, god) VALUES (@Server, @Name, @God) ON CONFLICT DO NOTHING";
 
     private const string Columns =
         "INSERT INTO items (server, key, name, stats_known, description, effects, other_lines, can_be, first_seen, "
-        + "last_seen, sprite, prefix, base_name, suffix, prefix_order, suffix_order) ";
+        + "last_seen, sprite, prefix, base_name, suffix, prefix_order, suffix_order, sprite_seen) ";
+
+    // The stored sprite is the one from the latest sighting that had a sprite, and the higher one on a tie.
+    private const string TakeSprite =
+        "EXCLUDED.sprite IS NOT NULL AND (items.sprite_seen IS NULL OR EXCLUDED.sprite_seen > items.sprite_seen "
+        + "OR (EXCLUDED.sprite_seen = items.sprite_seen AND EXCLUDED.sprite > items.sprite))";
 
     private const string Upsert =
-        """
-         ON CONFLICT (server, key) DO UPDATE SET
-          first_seen = LEAST(items.first_seen, EXCLUDED.first_seen),
-          last_seen = GREATEST(items.last_seen, EXCLUDED.last_seen),
-          sprite = CASE
-            WHEN EXCLUDED.sprite IS NOT NULL AND (EXCLUDED.last_seen > items.last_seen
-              OR (EXCLUDED.last_seen = items.last_seen AND (items.sprite IS NULL OR EXCLUDED.sprite > items.sprite)))
-            THEN EXCLUDED.sprite
-            ELSE items.sprite
-          END
-        """;
+        $"""
+          ON CONFLICT (server, key) DO UPDATE SET
+           first_seen = LEAST(items.first_seen, EXCLUDED.first_seen),
+           last_seen = GREATEST(items.last_seen, EXCLUDED.last_seen),
+           sprite = CASE WHEN {TakeSprite} THEN EXCLUDED.sprite ELSE items.sprite END,
+           sprite_seen = CASE WHEN {TakeSprite} THEN EXCLUDED.sprite_seen ELSE items.sprite_seen END
+         """;
 
     // A placeholder is only stored while its name has no record with stats.
     private const string UpsertPlaceholder =
@@ -40,7 +47,7 @@ public sealed class CatalogueWriter(NpgsqlDataSource db)
         + """
           SELECT @Server, @Key, @Name, @StatsKnown, @Description, CAST(@Effects AS jsonb), CAST(@OtherLines AS jsonb),
             CAST(@CanBe AS jsonb), @FirstSeen, @LastSeen, @Sprite, @Prefix, @BaseName, @Suffix, @PrefixOrder,
-            @SuffixOrder
+            @SuffixOrder, @SpriteSeen
           WHERE NOT EXISTS (SELECT 1 FROM items WHERE server = @Server AND name = @Name AND stats_known)
           """
         + Upsert;
@@ -57,7 +64,7 @@ public sealed class CatalogueWriter(NpgsqlDataSource db)
         + """
           SELECT @Server, @Key, @Name, @StatsKnown, @Description, CAST(@Effects AS jsonb), CAST(@OtherLines AS jsonb),
             CAST(@CanBe AS jsonb), LEAST(@FirstSeen, (SELECT min(first_seen) FROM folded)), @LastSeen, @Sprite,
-            @Prefix, @BaseName, @Suffix, @PrefixOrder, @SuffixOrder
+            @Prefix, @BaseName, @Suffix, @PrefixOrder, @SuffixOrder, @SpriteSeen
           """
         + Upsert;
 
@@ -76,8 +83,14 @@ public sealed class CatalogueWriter(NpgsqlDataSource db)
         await using var connection = await db.OpenConnectionAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(ct);
 
-        // One record at a time, because one multi-row INSERT can't touch the same row twice. The fixed order also
-        // takes the name locks in the same order in every upload.
+        await connection.ExecuteAsync(
+            new CommandDefinition(
+                LockNames,
+                new { Server = server, Names = items.Select(item => item.Name).ToArray() },
+                transaction,
+                cancellationToken: ct));
+
+        // One record at a time, because one multi-row INSERT can't touch the same row twice.
         var ordered = items
             .OrderBy(item => item.Name, StringComparer.Ordinal)
             .ThenBy(item => item.Key, StringComparer.Ordinal);
@@ -95,8 +108,6 @@ public sealed class CatalogueWriter(NpgsqlDataSource db)
 
         Task<int> Run(string sql, object parameters) =>
             connection.ExecuteAsync(new CommandDefinition(sql, parameters, transaction, cancellationToken: ct));
-
-        await Run(LockName, new { Server = server, item.Name });
 
         foreach (var god in item.Blessings)
         {
@@ -143,6 +154,7 @@ public sealed class CatalogueWriter(NpgsqlDataSource db)
             FirstSeen = item.FirstSeen.ToUniversalTime(),
             LastSeen = item.LastSeen.ToUniversalTime(),
             item.Sprite,
+            SpriteSeen = item.Sprite is null ? (DateTimeOffset?)null : item.LastSeen.ToUniversalTime(),
             parts.Prefix,
             parts.BaseName,
             parts.Suffix,
