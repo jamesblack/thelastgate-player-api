@@ -25,8 +25,9 @@ The connection string has no default: the service refuses to start without `Conn
 | `ConnectionStrings:Catalogue` | None | Postgres connection string. Required. |
 | `Servers` | `["tlg.abyss.codes_5555"]` | Allow-list of server IDs. Any other ID in a URL gets 404. |
 | `Limits:SpriteMaxExclusive` | `133072` | `sprite` must be in `[0, SpriteMaxExclusive)`. Cannot exceed the default. |
-| `RateLimit:PermitLimit` | `30` | Uploads allowed per IP in each window. |
+| `RateLimit:PermitLimit` | `30` | Uploads allowed per client in each window. A client is an IPv4 address or an IPv6 /64. |
 | `RateLimit:WindowSeconds` | `600` | Length of the rate-limit window. |
+| `Proxy:KnownProxies` | None | Extra proxy addresses whose `X-Forwarded-For` is trusted (`Proxy__KnownProxies__0`, ...). Loopback is always trusted. |
 
 ## API
 
@@ -95,6 +96,24 @@ One record by its 64-character lowercase hex key. `200` with the record, or `404
 ### `GET /v1/servers/{serverId}/items/by-name/{name}`
 
 The row for one exact name. `200` with `{ "name", "moreVersions", "versions": [...] }` as above, or `404`.
+
+## Behind Caddy
+
+Run the service on loopback and let Caddy terminate TLS:
+
+```caddyfile
+api.example.com {
+	request_body {
+		max_size 6MB
+	}
+	reverse_proxy 127.0.0.1:5124
+}
+```
+
+- Caddy sets `X-Forwarded-For` to the real client and drops any value the client sent, so rate limiting sees each player rather than Caddy. The service trusts that header only from loopback and `Proxy:KnownProxies`.
+- Start the service with `ASPNETCORE_URLS=http://127.0.0.1:5124`, so only Caddy can reach it.
+- `max_size` refuses oversized bodies at the edge. The service still enforces its own 5 MiB limit after decompression.
+- Leave Caddy's access log off, or keep it from recording client IPs, so the privacy rule below still holds.
 
 ## Privacy
 

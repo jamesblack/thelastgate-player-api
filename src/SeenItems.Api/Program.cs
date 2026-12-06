@@ -1,5 +1,6 @@
 using System.Net;
 using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.HttpOverrides;
 using Npgsql;
 using SeenItems.Api.Catalogue;
 using SeenItems.Api.Search;
@@ -21,6 +22,15 @@ builder.Services.AddSingleton(sp => new ServerList(
 builder.Services.AddSingleton(sp => new RecordValidator(
     new ValidationLimits(SpriteMax(sp.GetRequiredService<IConfiguration>())),
     sp.GetRequiredService<TimeProvider>()));
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    // Loopback is trusted by default, for Caddy on the same host. A proxy elsewhere is listed by address.
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    foreach (var proxy in builder.Configuration.GetSection("Proxy:KnownProxies").Get<string[]>() ?? [])
+    {
+        options.KnownProxies.Add(IPAddress.Parse(proxy));
+    }
+});
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
@@ -30,7 +40,7 @@ builder.Services.AddRateLimiter(options =>
         {
             var config = context.RequestServices.GetRequiredService<IConfiguration>().GetSection("RateLimit");
             return RateLimitPartition.GetFixedWindowLimiter(
-                context.Connection.RemoteIpAddress ?? IPAddress.None,
+                ClientKey.For(context.Connection.RemoteIpAddress),
                 _ => new FixedWindowRateLimiterOptions
                 {
                     PermitLimit = config.GetValue("PermitLimit", 30),
@@ -57,6 +67,7 @@ app.Use(async (context, next) =>
     context.Response.Headers.XContentTypeOptions = "nosniff";
     await next();
 });
+app.UseForwardedHeaders();
 app.UseRateLimiter();
 app.UseRequestDecompression();
 app.MapUpload();
